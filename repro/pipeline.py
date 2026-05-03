@@ -15,10 +15,12 @@ from .agents import (
     extract_json,
     extract_python,
     make_coder,
+    make_reader,
     make_verifier,
     tavily_search,
 )
-from .papers import Claim, PaperRecord, get_paper
+from .fetch import fetch as fetch_paper
+from .papers import Claim, PaperRecord, get_paper, normalise_paper
 from .sandbox import run_python
 
 
@@ -81,10 +83,59 @@ async def stage_reader(bus: EventBus, paper_id: str) -> PaperRecord:
     return paper
 
 
+async def stage_reader_from_paper(bus: EventBus, paper: PaperRecord) -> PaperRecord:
+    """Replay a Reader event for a paper that was already extracted by the
+    /retrieve endpoint, so the live agent log shows Reader as part of the
+    pipeline even though no LLM call is made here."""
+    await bus.emit(Event("agent_start", "Reader", {"input": paper.get("url", "")}))
+    await bus.emit(
+        Event(
+            "agent_done",
+            "Reader",
+            {
+                "summary": f"Loaded {len(paper['claims'])} claims from "
+                f"\"{paper['title'][:60]}...\" (extracted at retrieve time)",
+                "claims": paper["claims"],
+                "dataset": paper["dataset"],
+            },
+        )
+    )
+    return paper
+
+
+def retrieve_paper(input_str: str) -> PaperRecord:
+    """Synchronous one-shot Reader: fetch URL/text → LLM-extract claims.
+
+    Used by POST /retrieve. Falls back to the hardcoded WDBC record for the
+    "wdbc"/"demo" sentinels so the demo path stays instant and free.
+    """
+    s = input_str.strip()
+    low = s.lower()
+    if low in {"wdbc", "demo", ""}:
+        return get_paper("wdbc")
+    if low in {"digits", "uci-digits", "mnist8", "cifar", "cifar10", "cifar-10"}:
+        return get_paper("digits")
+
+    fetched = fetch_paper(s)
+    reader = make_reader()
+    prompt = (
+        "Extract the reproducible quantitative claims from the following "
+        "paper text. Return only the JSON object.\n\n"
+        f"=== SOURCE: {fetched.source} ({fetched.content_type}) ===\n"
+        f"{fetched.text}"
+    )
+    reply = reader.generate_reply(messages=[{"role": "user", "content": prompt}])
+    text = reply if isinstance(reply, str) else reply.get("content", "")
+    try:
+        raw = extract_json(text)
+    except ValueError as exc:
+        raise RuntimeError(f"Reader could not parse paper text: {exc}") from exc
+    return normalise_paper(raw, fetched.source)
+
+
 async def stage_retriever(bus: EventBus, paper: PaperRecord) -> dict[str, Any]:
     await bus.emit(Event("agent_start", "Retriever", {"query": paper["dataset"]}))
-    # WDBC dataset is built into sklearn — no external download needed.
-    dataset_status = "builtin:sklearn.datasets.load_breast_cancer"
+    dataset_status = _classify_dataset(paper["dataset"])
     repo_query = f"{paper['title']} github code"
     repo_results = await asyncio.to_thread(tavily_search, repo_query, 3)
     summary = (
@@ -134,16 +185,20 @@ async def stage_coder(bus: EventBus, paper: PaperRecord) -> str:
 
 
 async def stage_executor(
-    bus: EventBus, code: str, pip_packages: list[str]
+    bus: EventBus, code: str, pip_packages: list[str], timeout_s: int = 180
 ) -> dict[str, Any]:
     await bus.emit(
         Event(
             "agent_start",
             "Executor",
-            {"sandbox": "daytona", "pip_packages": pip_packages},
+            {
+                "sandbox": "daytona",
+                "pip_packages": pip_packages,
+                "timeout_s": timeout_s,
+            },
         )
     )
-    result = await asyncio.to_thread(run_python, code, pip_packages, 180)
+    result = await asyncio.to_thread(run_python, code, pip_packages, timeout_s)
     payload: dict[str, Any] = {
         "ok": result.ok,
         "exit_code": result.exit_code,
@@ -252,6 +307,35 @@ async def stage_reporter(
 # ---------------------------------------------------------------------------
 
 
+_BUILTIN_SKLEARN_LOADERS = (
+    "load_breast_cancer", "load_digits", "load_iris", "load_wine",
+    "load_diabetes", "load_linnerud", "load_sample_image",
+)
+
+
+def _classify_dataset(desc: str) -> str:
+    blob = desc.lower()
+    for fn in _BUILTIN_SKLEARN_LOADERS:
+        if fn in blob:
+            return f"builtin:sklearn.datasets.{fn}"
+    if "fetch_openml" in blob:
+        return "openml:fetch_openml"
+    if "huggingface" in blob or "hf://" in blob:
+        return "huggingface:datasets"
+    if "http://" in blob or "https://" in blob:
+        return "external-download"
+    return "unknown"
+
+
+def _executor_recipe(paper: PaperRecord) -> tuple[list[str], int]:
+    """Pick pip packages + sandbox timeout for a given paper. Datasets that
+    require a network download (CIFAR-10) get a longer budget."""
+    blob = (paper.get("dataset", "") + " " + paper.get("methodology", "")).lower()
+    if "cifar" in blob or "tar.gz" in blob or "download" in blob:
+        return ["scikit-learn", "numpy"], 420
+    return ["scikit-learn", "numpy"], 180
+
+
 def _summarise_verdicts(verdicts: list[dict[str, Any]]) -> dict[str, int]:
     counts = {"pass": 0, "warn": 0, "fail": 0}
     for v in verdicts:
@@ -345,13 +429,21 @@ def _fallback_verdicts(
 # ---------------------------------------------------------------------------
 
 
-async def run_pipeline(bus: EventBus, paper_id: str) -> dict[str, Any]:
+async def run_pipeline(
+    bus: EventBus, paper: PaperRecord | None = None, paper_id: str | None = None
+) -> dict[str, Any]:
     try:
-        paper = await stage_reader(bus, paper_id)
+        if paper is None:
+            if paper_id is None:
+                raise ValueError("run_pipeline requires either paper or paper_id")
+            paper = await stage_reader(bus, paper_id)
+        else:
+            await stage_reader_from_paper(bus, paper)
         await stage_retriever(bus, paper)
         code = await stage_coder(bus, paper)
+        pip_packages, timeout_s = _executor_recipe(paper)
         executor_payload = await stage_executor(
-            bus, code, ["scikit-learn", "numpy"]
+            bus, code, pip_packages, timeout_s
         )
         if not executor_payload["ok"]:
             card = {

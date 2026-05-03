@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
-from repro.pipeline import EventBus, run_pipeline
+from repro.pipeline import EventBus, retrieve_paper, run_pipeline
 
 
 load_dotenv()
@@ -35,8 +35,13 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="ReproAgent", lifespan=lifespan)
 
 
+class RetrieveRequest(BaseModel):
+    input: str
+
+
 class RunRequest(BaseModel):
-    paper_id: str = "wdbc"
+    paper_id: str | None = None
+    paper: dict | None = None
 
 
 @app.get("/")
@@ -56,15 +61,29 @@ async def healthz() -> JSONResponse:
     )
 
 
+@app.post("/retrieve")
+async def retrieve(req: RetrieveRequest) -> JSONResponse:
+    try:
+        paper = await asyncio.to_thread(retrieve_paper, req.input)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return JSONResponse({"paper": paper})
+
+
 @app.post("/run")
 async def start_run(req: RunRequest) -> JSONResponse:
     run_id = uuid.uuid4().hex[:12]
     bus = EventBus()
     RUNS[run_id] = bus
 
+    paper = req.paper
+    paper_id = req.paper_id
+    if paper is None and paper_id is None:
+        paper_id = "wdbc"
+
     async def _drive() -> None:
         try:
-            await run_pipeline(bus, req.paper_id)
+            await run_pipeline(bus, paper=paper, paper_id=paper_id)
         except Exception:
             pass
 

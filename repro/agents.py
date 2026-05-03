@@ -19,14 +19,45 @@ from autogen import ConversableAgent
 from .llm import llm_config
 
 
+READER_SYSTEM = """You are a research-paper claims extractor. Given the
+text of a paper (or its abstract), identify 1-5 headline quantitative
+claims that another agent could attempt to reproduce.
+
+Return a SINGLE JSON object with exactly these fields:
+- title: full paper title (string)
+- dataset: short description of the dataset used (e.g. "Breast Cancer
+  Wisconsin Diagnostic from sklearn", "MNIST", "ImageNet ILSVRC-2012")
+- methodology: 2-3 sentences describing the approach with enough detail
+  that a competent ML engineer could reimplement it (model, hyperparams,
+  train/test split, seed if stated)
+- claims: array of objects, each with:
+    id            : "C1", "C2", "C3", ...
+    text          : human-readable claim (string)
+    metric        : snake_case identifier the reproduction script will
+                    print as a JSON key. Examples: accuracy, roc_auc, f1,
+                    mae, rmse, bleu, perplexity, misclassifications
+    value         : numeric. Convert percentages to decimals (98.25 -> 0.9825).
+    tolerance_pct : 5 for accuracy/F1/AUC; 10 for BLEU/perplexity/MAE/RMSE;
+                    50 for count-based metrics (misclassifications, errors)
+
+Rules:
+- Skip qualitative or non-numeric claims.
+- Prefer claims tied to a clearly-named dataset and a stated metric.
+- If you cannot find any reproducible claim, return an empty claims array.
+- Reply with ONLY the JSON object. No prose, no fenced blocks.
+"""
+
+
 CODER_SYSTEM = """You are a senior ML engineer. Given a paper's methodology
 and dataset reference, write a SINGLE self-contained Python script that
 reproduces the headline quantitative claims.
 
 Hard rules:
-- Use only widely-available libraries: scikit-learn, numpy, pandas. No torch,
-  no tensorflow, no internet downloads (assume the dataset is loadable from
-  sklearn.datasets or already on disk).
+- Use only widely-available libraries: scikit-learn, numpy, pandas. No
+  torch, no tensorflow.
+- If the dataset description gives an explicit download URL, fetch it with
+  urllib.request and unpack it with tarfile/zipfile/pickle as needed. Cache
+  to /tmp. Otherwise assume the dataset is loadable from sklearn.datasets.
 - Use random_state=42 wherever a seed is configurable.
 - The script's stdout MUST be a single JSON object on the LAST line, with
   one key per metric the verifier needs (e.g. {"accuracy": 0.9825,
@@ -56,6 +87,16 @@ Reply with a single JSON object on a single line:
 
 Be terse in notes. Do not include any prose outside the JSON.
 """
+
+
+def make_reader() -> ConversableAgent:
+    return ConversableAgent(
+        name="Reader",
+        system_message=READER_SYSTEM,
+        llm_config=llm_config(temperature=0.1),
+        human_input_mode="NEVER",
+        code_execution_config=False,
+    )
 
 
 def make_coder() -> ConversableAgent:

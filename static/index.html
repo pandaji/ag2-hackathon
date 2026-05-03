@@ -57,6 +57,48 @@ button {
   cursor: pointer; font-size: 14px; width: 100%;
 }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.secondary {
+  background: transparent; border: 1px solid var(--accent); color: var(--accent);
+}
+button.link {
+  background: transparent; border: none; color: var(--muted);
+  text-decoration: underline; font-weight: 400; padding: 6px 0;
+  width: auto; font-size: 12px;
+}
+button.link:hover { color: var(--accent); }
+.input-block { margin-bottom: 14px; }
+.input-block .label {
+  display: block; color: var(--muted); font-size: 11px;
+  text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px;
+}
+.input-block textarea {
+  width: 100%; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 10px; font: inherit; font-size: 12.5px; resize: vertical;
+  min-height: 60px;
+}
+.input-block textarea:focus { outline: 1px solid var(--accent); }
+.input-block .row {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px;
+}
+.input-block .row button.secondary { width: auto; flex: 1; }
+.demo-row { margin-top: 8px; display: flex; flex-wrap: wrap;
+  gap: 4px 12px; align-items: center; }
+.demo-row .muted-label {
+  color: var(--muted); font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.demo-row button.link.demo { font-size: 12px; }
+.error {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  background: rgba(239,68,68,0.08); color: var(--fail);
+  font-size: 12px; display: none;
+  border: 1px solid rgba(239,68,68,0.3);
+}
+.error.show { display: block; }
+.hidden { display: none; }
+.paper-detail { animation: fadein 0.2s ease; }
+@keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .paper-card {
   background: var(--panel-2); border: 1px solid var(--border);
   border-radius: 8px; padding: 14px; margin-bottom: 14px;
@@ -153,27 +195,44 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   <div class="panel">
     <h2>Paper</h2>
     <div class="body">
-      <div class="paper-card">
-        <div class="label">Title</div>
-        <div class="value">A Fast and Interpretable Logistic Regression Framework for Breast Tumor Classification Using the Wisconsin Diagnostic Dataset</div>
-      </div>
-      <div class="paper-card">
-        <div class="label">Source</div>
-        <div class="value"><a href="https://www.medrxiv.org/content/10.64898/2025.12.23.25342946v1" target="_blank">medRxiv 2025.12.23.25342946v1</a></div>
-      </div>
-      <div class="paper-card">
-        <div class="label">Dataset</div>
-        <div class="value">Breast Cancer Wisconsin Diagnostic (sklearn)</div>
-      </div>
-      <div class="paper-card">
-        <div class="label">Headline claims</div>
-        <div class="value" style="font-family: var(--mono); font-size: 12px;">
-          accuracy = 98.25%<br/>
-          roc_auc = 0.9954<br/>
-          misclassifications = 2
+      <div class="input-block">
+        <label class="label" for="paperInput">Paper URL, arXiv id, or pasted abstract</label>
+        <textarea id="paperInput" rows="3" placeholder="https://arxiv.org/abs/2310.12345  ·  2310.12345  ·  https://www.medrxiv.org/...  ·  or paste an abstract"></textarea>
+        <div class="row">
+          <button id="retrieveBtn" class="secondary">Retrieve</button>
         </div>
+        <div class="demo-row">
+          <span class="muted-label">Demos:</span>
+          <button class="link demo" data-demo="wdbc">WDBC (binary, ~20s)</button>
+          <button class="link demo" data-demo="digits">UCI Digits (10-class, ~25s)</button>
+        </div>
+        <div id="retrieveError" class="error"></div>
       </div>
-      <button id="runBtn">Reproduce</button>
+
+      <div id="paperCard" class="paper-detail hidden">
+        <div class="paper-card">
+          <div class="label">Title</div>
+          <div class="value" id="pTitle"></div>
+        </div>
+        <div class="paper-card">
+          <div class="label">Source</div>
+          <div class="value"><a id="pSource" target="_blank"></a></div>
+        </div>
+        <div class="paper-card">
+          <div class="label">Dataset</div>
+          <div class="value" id="pDataset"></div>
+        </div>
+        <div class="paper-card">
+          <div class="label">Methodology</div>
+          <div class="value" id="pMethod" style="font-size: 12px; color: var(--text);"></div>
+        </div>
+        <div class="paper-card">
+          <div class="label">Headline claims</div>
+          <div class="value" id="pClaims" style="font-family: var(--mono); font-size: 12px;"></div>
+        </div>
+        <button id="runBtn" disabled>Reproduce</button>
+      </div>
+
       <p style="color: var(--muted); font-size: 11px; margin-top: 16px; line-height: 1.5;">
         Six AG2 agents collaborate: Reader extracts the claims, Retriever locates dataset and code,
         Coder writes a reproduction script, Executor runs it in an isolated Daytona sandbox,
@@ -208,14 +267,25 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 </div>
 
 <script>
-const runBtn = document.getElementById('runBtn');
-const logEl  = document.getElementById('log');
-const cardEl = document.getElementById('card');
-const cardEmpty = document.getElementById('cardEmpty');
-const overallEl = document.getElementById('overall');
-const claimsEl  = document.getElementById('claims');
-const metaEl    = document.getElementById('meta');
+const paperInput  = document.getElementById('paperInput');
+const retrieveBtn = document.getElementById('retrieveBtn');
+const demoBtns    = document.querySelectorAll('button.demo');
+const retrieveErr = document.getElementById('retrieveError');
+const paperCardEl = document.getElementById('paperCard');
+const pTitle      = document.getElementById('pTitle');
+const pSource     = document.getElementById('pSource');
+const pDataset    = document.getElementById('pDataset');
+const pMethod     = document.getElementById('pMethod');
+const pClaims     = document.getElementById('pClaims');
+const runBtn      = document.getElementById('runBtn');
+const logEl       = document.getElementById('log');
+const cardEl      = document.getElementById('card');
+const cardEmpty   = document.getElementById('cardEmpty');
+const overallEl   = document.getElementById('overall');
+const claimsEl    = document.getElementById('claims');
+const metaEl      = document.getElementById('meta');
 
+let currentPaper = null;
 const turns = new Map();   // agent -> turn DOM node
 
 function clearAll() {
@@ -309,15 +379,82 @@ function renderCard(card) {
     `sandbox=${exec.sandbox_id || 'n/a'} · duration=${exec.duration_s || '?'}s`;
 }
 
+function showError(msg) {
+  retrieveErr.textContent = msg;
+  retrieveErr.classList.add('show');
+}
+function clearError() {
+  retrieveErr.classList.remove('show');
+  retrieveErr.textContent = '';
+}
+
+function renderPaper(paper) {
+  currentPaper = paper;
+  pTitle.textContent = paper.title;
+  if (paper.url && /^https?:/.test(paper.url)) {
+    pSource.href = paper.url;
+    pSource.textContent = paper.url;
+  } else {
+    pSource.removeAttribute('href');
+    pSource.textContent = paper.url || '(pasted text)';
+  }
+  pDataset.textContent = paper.dataset || '—';
+  pMethod.textContent = paper.methodology || '—';
+  if (!paper.claims || paper.claims.length === 0) {
+    pClaims.innerHTML = '<span style="color: var(--muted)">No reproducible claims found.</span>';
+    runBtn.disabled = true;
+  } else {
+    pClaims.innerHTML = paper.claims.map(c =>
+      `${escapeHtml(c.metric)} = ${c.value}  <span style="color:var(--muted)">·  ±${c.tolerance_pct}%</span>`
+    ).join('<br/>');
+    runBtn.disabled = false;
+  }
+  paperCardEl.classList.remove('hidden');
+}
+
+async function retrieve(input) {
+  clearError();
+  retrieveBtn.disabled = true;
+  retrieveBtn.textContent = 'Retrieving…';
+  try {
+    const res = await fetch('/retrieve', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({input}),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({detail: res.statusText}));
+      throw new Error(err.detail || 'retrieve failed');
+    }
+    const {paper} = await res.json();
+    renderPaper(paper);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    retrieveBtn.disabled = false;
+    retrieveBtn.textContent = 'Retrieve';
+  }
+}
+
 async function start() {
+  if (!currentPaper) {
+    showError('Retrieve a paper first.');
+    return;
+  }
   clearAll();
   runBtn.disabled = true;
   runBtn.textContent = 'Running…';
   try {
+    const HARDCODED = {
+      'medrxiv-wdbc-2025':    'wdbc',
+      'alpaydin-digits-1998': 'digits',
+    };
+    const sentinel = HARDCODED[currentPaper.paper_id];
+    const body = sentinel ? {paper_id: sentinel} : {paper: currentPaper};
     const res = await fetch('/run', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({paper_id: 'wdbc'}),
+      body: JSON.stringify(body),
     });
     const {run_id} = await res.json();
     const es = new EventSource(`/events/${run_id}`);
@@ -358,6 +495,22 @@ async function start() {
 }
 
 runBtn.addEventListener('click', start);
+retrieveBtn.addEventListener('click', () => {
+  const v = paperInput.value.trim();
+  if (!v) { showError('Paste a URL, arXiv id, or abstract text.'); return; }
+  retrieve(v);
+});
+demoBtns.forEach(b => b.addEventListener('click', () => {
+  const id = b.dataset.demo;
+  paperInput.value = id;
+  retrieve(id);
+}));
+paperInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    retrieveBtn.click();
+  }
+});
 </script>
 </body>
 </html>
