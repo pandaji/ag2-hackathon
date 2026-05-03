@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ReproAgent — automated paper reproducibility</title>
+<style>
+:root {
+  --bg: #0e1116;
+  --panel: #161b22;
+  --panel-2: #1d242d;
+  --border: #2a313c;
+  --text: #d7dde6;
+  --muted: #8a93a3;
+  --accent: #6366f1;
+  --pass: #10b981;
+  --warn: #f59e0b;
+  --fail: #ef4444;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+}
+header {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+}
+header .title { font-weight: 600; font-size: 16px; letter-spacing: -0.01em; }
+header .title span { color: var(--accent); }
+header .sub { color: var(--muted); font-size: 12px; }
+.layout {
+  display: grid;
+  grid-template-columns: 320px 1fr 420px;
+  gap: 0;
+  height: calc(100vh - 53px);
+}
+.panel {
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; min-height: 0;
+}
+.panel:last-child { border-right: none; }
+.panel h2 {
+  margin: 0; padding: 12px 16px;
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--muted); border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.panel .body { padding: 16px; overflow: auto; flex: 1; min-height: 0; }
+button {
+  background: var(--accent); color: white; border: none;
+  padding: 10px 14px; border-radius: 6px; font-weight: 600;
+  cursor: pointer; font-size: 14px; width: 100%;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.paper-card {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 14px; margin-bottom: 14px;
+}
+.paper-card .label { color: var(--muted); font-size: 11px;
+  text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 4px; }
+.paper-card .value { font-weight: 500; }
+.paper-card a { color: var(--accent); text-decoration: none; word-break: break-all; }
+.log { font-family: var(--mono); font-size: 12.5px; }
+.log .turn {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; margin-bottom: 10px;
+}
+.log .turn-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 6px;
+}
+.log .agent {
+  font-weight: 700; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px; letter-spacing: -0.01em;
+}
+.log .agent.Reader   { color: #a78bfa; }
+.log .agent.Retriever{ color: #34d399; }
+.log .agent.Coder    { color: #60a5fa; }
+.log .agent.Executor { color: #fbbf24; }
+.log .agent.Verifier { color: #f472b6; }
+.log .agent.Reporter { color: #c084fc; }
+.log .status {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  font-family: var(--mono); border: 1px solid var(--border);
+}
+.log .status.running  { color: var(--warn); border-color: var(--warn); }
+.log .status.done     { color: var(--pass); border-color: var(--pass); }
+.log .status.error    { color: var(--fail); border-color: var(--fail); }
+.log .summary { color: var(--text); font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+.log details { margin-top: 8px; }
+.log details summary {
+  cursor: pointer; color: var(--muted); font-size: 11px;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  text-transform: uppercase; letter-spacing: 0.08em;
+}
+.log pre {
+  margin: 8px 0 0; padding: 10px; background: #0a0d12;
+  border-radius: 6px; overflow: auto; font-size: 11.5px;
+  border: 1px solid var(--border); white-space: pre-wrap; word-break: break-word;
+}
+.empty { color: var(--muted); text-align: center; padding: 40px 20px; }
+.card { display: none; }
+.card.show { display: block; }
+.card .verdict-pill {
+  display: inline-block; padding: 4px 12px; border-radius: 999px;
+  font-weight: 700; font-size: 12px; text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.verdict-pill.pass { background: rgba(16,185,129,0.15); color: var(--pass);
+  border: 1px solid var(--pass); }
+.verdict-pill.warn { background: rgba(245,158,11,0.15); color: var(--warn);
+  border: 1px solid var(--warn); }
+.verdict-pill.fail { background: rgba(239,68,68,0.15); color: var(--fail);
+  border: 1px solid var(--fail); }
+.card .claim {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; margin-bottom: 10px;
+}
+.card .claim-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 10px; margin-bottom: 6px;
+}
+.card .claim-id { font-family: var(--mono); color: var(--muted); font-size: 11px; }
+.card .claim-text { font-size: 13px; }
+.card .claim-numbers {
+  font-family: var(--mono); font-size: 12px; color: var(--muted);
+  margin-top: 6px;
+}
+.card .note { font-size: 12px; color: var(--muted); margin-top: 4px; font-style: italic; }
+.card .meta { color: var(--muted); font-size: 11px; margin-top: 12px;
+  font-family: var(--mono); }
+.spin { display: inline-block; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; background: var(--warn); animation: pulse 1s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="title">Repro<span>Agent</span></div>
+    <div class="sub">automated paper reproducibility · powered by AG2 + Daytona + Gemini 2.5 Flash</div>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- Panel 1: Paper input -->
+  <div class="panel">
+    <h2>Paper</h2>
+    <div class="body">
+      <div class="paper-card">
+        <div class="label">Title</div>
+        <div class="value">A Fast and Interpretable Logistic Regression Framework for Breast Tumor Classification Using the Wisconsin Diagnostic Dataset</div>
+      </div>
+      <div class="paper-card">
+        <div class="label">Source</div>
+        <div class="value"><a href="https://www.medrxiv.org/content/10.64898/2025.12.23.25342946v1" target="_blank">medRxiv 2025.12.23.25342946v1</a></div>
+      </div>
+      <div class="paper-card">
+        <div class="label">Dataset</div>
+        <div class="value">Breast Cancer Wisconsin Diagnostic (sklearn)</div>
+      </div>
+      <div class="paper-card">
+        <div class="label">Headline claims</div>
+        <div class="value" style="font-family: var(--mono); font-size: 12px;">
+          accuracy = 98.25%<br/>
+          roc_auc = 0.9954<br/>
+          misclassifications = 2
+        </div>
+      </div>
+      <button id="runBtn">Reproduce</button>
+      <p style="color: var(--muted); font-size: 11px; margin-top: 16px; line-height: 1.5;">
+        Six AG2 agents collaborate: Reader extracts the claims, Retriever locates dataset and code,
+        Coder writes a reproduction script, Executor runs it in an isolated Daytona sandbox,
+        Verifier compares measured to claimed values, Reporter renders the card on the right.
+      </p>
+    </div>
+  </div>
+
+  <!-- Panel 2: Live agent log -->
+  <div class="panel">
+    <h2>Agent log</h2>
+    <div class="body log" id="log">
+      <div class="empty">Press <strong>Reproduce</strong> to start the pipeline.</div>
+    </div>
+  </div>
+
+  <!-- Panel 3: Reproducibility card -->
+  <div class="panel">
+    <h2>Reproducibility card</h2>
+    <div class="body">
+      <div class="empty" id="cardEmpty">No verdict yet.</div>
+      <div class="card" id="card">
+        <div style="margin-bottom: 14px;">
+          <div class="label" style="color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 6px;">Overall verdict</div>
+          <span id="overall" class="verdict-pill"></span>
+        </div>
+        <div id="claims"></div>
+        <div class="meta" id="meta"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const runBtn = document.getElementById('runBtn');
+const logEl  = document.getElementById('log');
+const cardEl = document.getElementById('card');
+const cardEmpty = document.getElementById('cardEmpty');
+const overallEl = document.getElementById('overall');
+const claimsEl  = document.getElementById('claims');
+const metaEl    = document.getElementById('meta');
+
+const turns = new Map();   // agent -> turn DOM node
+
+function clearAll() {
+  logEl.innerHTML = '';
+  turns.clear();
+  cardEl.classList.remove('show');
+  cardEmpty.style.display = 'block';
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  })[c]);
+}
+
+function ensureTurn(agent) {
+  let t = turns.get(agent);
+  if (t) return t;
+  t = document.createElement('div');
+  t.className = 'turn';
+  t.innerHTML = `
+    <div class="turn-head">
+      <div class="agent ${agent}">${agent}</div>
+      <div class="status running"><span class="spin"></span>running</div>
+    </div>
+    <div class="summary"></div>
+    <div class="details"></div>
+  `;
+  logEl.appendChild(t);
+  turns.set(agent, t);
+  t.scrollIntoView({behavior: 'smooth', block: 'end'});
+  return t;
+}
+
+function renderDetails(node, data) {
+  if (!data) return;
+  const parts = [];
+  if (data.code) {
+    parts.push(`<details open><summary>generated code</summary><pre>${escapeHtml(data.code)}</pre></details>`);
+  }
+  if (data.verdicts) {
+    parts.push(`<details><summary>verdicts (json)</summary><pre>${escapeHtml(JSON.stringify(data.verdicts, null, 2))}</pre></details>`);
+  }
+  if (data.claims) {
+    parts.push(`<details><summary>extracted claims</summary><pre>${escapeHtml(JSON.stringify(data.claims, null, 2))}</pre></details>`);
+  }
+  if (data.repo_candidates && data.repo_candidates.length) {
+    parts.push(`<details><summary>repo candidates</summary><pre>${escapeHtml(JSON.stringify(data.repo_candidates, null, 2))}</pre></details>`);
+  }
+  if (data.measured) {
+    parts.push(`<details open><summary>measured values</summary><pre>${escapeHtml(JSON.stringify(data.measured, null, 2))}</pre></details>`);
+  }
+  if (data.stdout_tail) {
+    parts.push(`<details><summary>sandbox stdout</summary><pre>${escapeHtml(data.stdout_tail)}</pre></details>`);
+  }
+  if (data.stderr_tail && data.stderr_tail.trim()) {
+    parts.push(`<details><summary>sandbox stderr</summary><pre>${escapeHtml(data.stderr_tail)}</pre></details>`);
+  }
+  if (data.error) {
+    parts.push(`<pre style="color:var(--fail)">${escapeHtml(data.error)}</pre>`);
+  }
+  node.innerHTML = parts.join('');
+}
+
+function renderCard(card) {
+  cardEmpty.style.display = 'none';
+  cardEl.classList.add('show');
+  overallEl.textContent = card.overall;
+  overallEl.className = 'verdict-pill ' + card.overall;
+  claimsEl.innerHTML = '';
+  for (const c of card.claims) {
+    const div = document.createElement('div');
+    div.className = 'claim';
+    const measured = c.measured == null ? '—' : c.measured;
+    const delta = c.delta_pct == null ? '' : ` · Δ ${c.delta_pct}%`;
+    div.innerHTML = `
+      <div class="claim-head">
+        <div>
+          <div class="claim-id">${c.id}</div>
+          <div class="claim-text">${escapeHtml(c.text)}</div>
+        </div>
+        <span class="verdict-pill ${c.verdict}">${c.verdict}</span>
+      </div>
+      <div class="claim-numbers">claimed=${c.value} · measured=${measured}${delta}</div>
+      ${c.note ? `<div class="note">${escapeHtml(c.note)}</div>` : ''}
+    `;
+    claimsEl.appendChild(div);
+  }
+  const exec = card.execution || {};
+  metaEl.textContent =
+    `sandbox=${exec.sandbox_id || 'n/a'} · duration=${exec.duration_s || '?'}s`;
+}
+
+async function start() {
+  clearAll();
+  runBtn.disabled = true;
+  runBtn.textContent = 'Running…';
+  try {
+    const res = await fetch('/run', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({paper_id: 'wdbc'}),
+    });
+    const {run_id} = await res.json();
+    const es = new EventSource(`/events/${run_id}`);
+    es.onmessage = (msg) => {
+      const ev = JSON.parse(msg.data);
+      if (ev.type === 'agent_start') {
+        const t = ensureTurn(ev.agent);
+        t.querySelector('.summary').textContent = '...';
+      } else if (ev.type === 'agent_done') {
+        const t = ensureTurn(ev.agent);
+        t.querySelector('.status').className = 'status done';
+        t.querySelector('.status').innerHTML = 'done';
+        t.querySelector('.summary').textContent = ev.data.summary || '';
+        renderDetails(t.querySelector('.details'), ev.data);
+      } else if (ev.type === 'agent_error') {
+        const t = ensureTurn(ev.agent || 'pipeline');
+        t.querySelector('.status').className = 'status error';
+        t.querySelector('.status').innerHTML = 'error';
+        renderDetails(t.querySelector('.details'), ev.data);
+      } else if (ev.type === 'final') {
+        renderCard(ev.data.card);
+      } else if (ev.type === 'done') {
+        es.close();
+        runBtn.disabled = false;
+        runBtn.textContent = 'Reproduce';
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      runBtn.disabled = false;
+      runBtn.textContent = 'Reproduce';
+    };
+  } catch (err) {
+    runBtn.disabled = false;
+    runBtn.textContent = 'Reproduce';
+    alert('Failed to start: ' + err.message);
+  }
+}
+
+runBtn.addEventListener('click', start);
+</script>
+</body>
+</html>
